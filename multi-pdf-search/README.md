@@ -1,48 +1,229 @@
 # Multi-PDF Keyword Search – Apryse Server SDK POC
 
-Only dependency: PDFNet (`Lib\PDFNet\x64\PDFNet.dll`). Target: .NET Framework 4.8, x64.
+Keyword search across a large collection of PDFs using **only the Apryse Server SDK** (PDFNet for .NET).
+No third-party search engine or PDF library is required.
 
-## Why "index once, locate on demand"
+- **Stack:** C#, .NET Framework 4.8, x64, Apryse Server SDK (`PDFNet.dll`)
+- **Status:** functional POC, verified on the SDK's sample set (36 PDFs / 210 pages)
 
-| Approach | Cost per query | Use when |
+---
+
+## 1. What this POC does
+
+Given a folder of PDFs, it:
+
+1. **Extracts the text of every page** in parallel (one document per CPU thread). Scanned pages can optionally be OCR'd.
+2. **Builds a page-level inverted index** (each word mapped to the pages it appears on) and stores it in one compressed
+   file. Re-indexing is incremental, so unchanged files are never reopened.
+3. **Answers keyword queries in milliseconds**: words (AND), `"exact phrases"` and `prefix*` wildcards, ranked by
+   relevance (tf-idf) with a text snippet for each hit.
+4. **Returns the exact position of each match on the page** (PDF coordinates / highlight quads) for viewer
+   highlighting. It can also write highlighted copies of the matching PDFs.
+
+It also includes a **brute-force mode** (`scan`) that searches every page of every file directly with Apryse
+`TextSearch`. This is the "no index" baseline used for speed and accuracy comparison.
+
+### Why "index once, locate on demand"
+
+| Approach | Cost per query | Best for |
 |---|---|---|
-| **Brute force** (`TextSearch` on every page of every file) | O(entire corpus): parses every page each time | < ~100 files, one-off searches |
-| **Index + locate** (this POC) | O(matching pages): inverted-index lookup in microseconds, then `TextSearch` only on hit pages for coordinates | Repeated searches, large corpora, server workloads |
+| **Brute force:** `TextSearch` on every page of every file | Grows with the whole collection; every page is parsed on every query | Fewer than ~100 files, one-off searches |
+| **Index + locate (this POC)** | Grows only with the matches: index lookup, then `TextSearch` on matching pages only | Repeated searches, large collections, server workloads |
 
-Measured on `Samples\TestFiles` (36 PDFs / 210 pages, 12 threads):
-- full index build 3.3 s · incremental re-index (no changes) 0.27 s · index size 231 KB
-- query (resident index) **~0.1 ms** vs brute-force scan **2.5–4.3 s**
-- exact highlight quads for hits: ~100 ms (only the matched pages are opened)
+The Apryse SDK has no built-in full-text index, so the only purely-SDK alternative is brute force.
+This POC uses each Apryse API for what it does best: `TextExtractor` for bulk extraction, and `TextSearch` +
+`Highlights` only on hit pages for exact coordinates.
 
-## Pipeline
+---
+
+## 2. How the search works
 
 ```
-INGEST (parallel, one PDFDoc per thread)
-  PDFDoc → InitSecurityHandler → per page TextExtractor.GetAsText()
-        └─ empty page + --ocr → OCRModule.ProcessPDF on a 1-page scratch doc
-  → page text + inverted index (term → page ids, delta/varint, gzip) → *.idx
-  incremental: unchanged files (size + mtime) are reused without opening them
+INGEST (once, parallel – one PDFDoc per thread)
+  PDFDoc(path) → InitSecurityHandler()           encrypted/corrupt files are skipped and reported
+    for each page: TextExtractor.Begin(page) → GetAsText()
+    empty page + --ocr: copy page to scratch PDFDoc → OCRModule.ProcessPDF → TextExtractor
+  → page text + inverted index (term → sorted page ids, delta+varint encoded, gzip) → docs.idx
+  incremental: files with unchanged size + last-modified time are reused without being opened
 
-QUERY
-  parse: words (AND) · "phrases" · prefix*
-  → intersect postings (smallest first) → candidate pages
-  → verify phrase/whole-word with regex on stored page text → tf-idf rank + snippet
+QUERY (in memory, sub-millisecond)
+  parse:   invoice total → AND     "john smith" → phrase     pay* → prefix (binary search on sorted terms)
+  lookup:  intersect postings lists, smallest first → candidate pages
+  verify:  whole-word / phrase regex against stored page text (rejects non-adjacent phrase words)
+  rank:    tf-idf score per page → sorted hits + snippet with the match in [brackets]
 
-LOCATE (optional, hit pages only)
-  TextSearch.Begin(doc, pattern, e_whole_word|e_highlight, page, page)
-  → Highlights quads (PDF coordinates for WebViewer/UI) → optional Highlight annots
+LOCATE (optional, only the pages that matched)
+  TextSearch.Begin(doc, pattern, e_whole_word | e_highlight | e_page_stop, page, page) → Run()
+  Highlights.Begin(doc) → GetCurrentQuads()      → exact quads for WebViewer / UI highlighting
+  --annotate: Highlight.Create + SetQuadPoint + RefreshAppearance → PDFDoc.Save("…_hits.pdf")
 ```
 
-## Usage
+### Source files
 
-Prerequisites: .NET SDK 8+ (builds net48), the Apryse Server SDK for .NET Framework (`PDFNetDotNet4`, not included
-in this repo), and a license key.
+| File | Responsibility |
+|---|---|
+| `Program.cs` | CLI commands (`index`, `search`, `repl`, `scan`), options, PDFNet initialization, OCR resource setup |
+| `Indexer.cs` | Parallel extraction, incremental re-indexing, OCR fallback for scanned pages |
+| `SearchIndex.cs` | Tokenizer, inverted index, prefix lookup, binary index file format (save/load) |
+| `Searcher.cs` | Query parsing, posting intersection, phrase verification, ranking/snippets, locate + highlight, brute-force baseline |
+| `LicenseKey.cs` | Reads the license key from the `APRYSE_LICENSE_KEY` environment variable |
+
+---
+
+## 3. Apryse APIs used
+
+| API | Used for |
+|---|---|
+| `PDFNet.Initialize(key)` / `PDFNet.Terminate()` | SDK start-up and shutdown |
+| `PDFNet.AddResourceSearchPath(dir)` | Locating the OCR module (`Lib\Windows\OCRModule.exe`) |
+| `PDFDoc(string path)` | Opening each PDF (lazily loaded, one instance per worker thread) |
+| `PDFDoc.InitSecurityHandler()` | Opening encrypted files; files that need a password are reported and skipped |
+| `PDFDoc.GetPageIterator()` / `PageIterator` | Walking pages one at a time (keeps memory low for large files) |
+| `PDFDoc.GetPage(n)`, `PDFDoc.GetPageCount()` | Page access for locating and annotating |
+| `TextExtractor.Begin(page)` / `GetAsText()` | **Bulk text extraction** for the index (reading order, ligatures, de-duplication) |
+| `OCRModule.IsModuleAvailable()` / `OCRModule.ProcessPDF(doc, OCROptions)` | Making scanned (image-only) pages searchable |
+| `PDFDoc.InsertPages(...)` | Copying a single scanned page into a scratch document for OCR |
+| `TextSearch.Begin(doc, pattern, mode, start, end)` / `Run(...)` | Exact match positions on hit pages; also the brute-force baseline |
+| `TextSearch.SearchMode` (`e_whole_word`, `e_reg_expression`, `e_highlight`, `e_page_stop`) | Whole-word, regex (prefix) and highlight-producing search |
+| `Highlights.Begin(doc)` / `HasNext()` / `GetCurrentQuads()` / `GetCurrentPageNumber()` | Reading the quad coordinates of each match |
+| `pdftron.PDF.Annots.Highlight.Create(...)`, `SetQuadPoint`, `SetColor`, `RefreshAppearance` | Writing highlight annotations onto the matches |
+| `Page.AnnotPushBack(annot)` / `PDFDoc.Save(path, e_linearized)` | Saving highlighted copies of matching PDFs |
+
+---
+
+## 4. Results
+
+Test set: `Samples\TestFiles` from the Apryse SDK (36 PDFs, 210 pages: invoices, forms, scanned forms,
+newsletters, a textbook, scientific papers, non-Latin scripts). Machine: 12 logical cores, Windows 11.
+
+### Accuracy: index vs. Apryse `TextSearch` brute force
+
+Every query was run through the index (`search`) and through a full brute-force `TextSearch` of every page
+of every file (`scan`). The sets of matching file/page pairs were then compared.
+
+| Query | Pages (index) | Pages (brute force) | Agreement |
+|---|---:|---:|---|
+| "john smith" | 1 | 1 | ✅ identical |
+| invoice | 2 | 2 | ✅ identical |
+| total | 11 | 11 | ✅ identical |
+| payment | 3 | 3 | ✅ identical |
+| customer | 6 | 6 | ✅ identical |
+| newsletter | 6 | 6 | ✅ identical |
+| signature | 13 | 13 | ✅ identical |
+| account | 8 | 8 | ✅ identical |
+| table | 22 | 22 | ✅ identical |
+| date | 21 | 21 | ✅ identical |
+| physics | 26 | 26 | ✅ identical |
+| energy | 9 | 9 | ✅ identical |
+| **Total** | **128** | **128** | **100% agreement: 0 missed, 0 false hits** |
+
+The index loses nothing compared with searching every PDF directly, and its hit coordinates come from the same
+`TextSearch` engine. Example: `"john smith"` → `credit card numbers.pdf` p.1 at `[72.0, 694.3, 121.3, 703.8]`.
+
+### Performance
+
+| Measurement | Result |
+|---|---|
+| Full index build (36 files / 210 pages, 12 threads) | 1.7–3.3 s |
+| Incremental re-index, no changes | 0.27 s |
+| Index size (6,232 unique terms) | 231 KB |
+| Index load from disk | ~40 ms |
+| **Query, index in memory (`repl`)** | **~0.1 ms** (first query ~50 ms while the code warms up) |
+| Brute-force `scan` of the same collection | 2.5–4.3 s per query |
+| Exact highlight positions for hits | ~70–100 ms |
+| Full build with `--ocr` | 40 s (text recovered on 5 scanned pages) |
+
+### Known limitations
+
+- **Small test set.** Tested on 210 pages only. Validate on the prospect's own documents and at their volume
+  (build time, index size, memory, query time).
+- **OCR-only pages.** Hits are page-level, because the source PDF has no text layer to highlight. In production,
+  OCR once at ingestion and keep the searchable PDF, which also removes the 40 s OCR cost from re-indexing.
+- **No text found.** 9 pages had no text even after OCR (blank or graphics only).
+- **Not handled yet:** words hyphenated across line breaks, stemming/fuzzy matching, and language-specific
+  tokenization (CJK, Thai).
+- **Loading.** The index is loaded fully into memory. This fits up to roughly 1M pages; beyond that, see section 6.
+
+---
+
+## 5. Apryse vs. Elasticsearch / Azure AI Search
+
+**They are different layers, and usually work together rather than compete.**
+
+- **Elasticsearch and Azure AI Search are search engines.** They index text and answer queries at massive scale:
+  millions of documents, relevance ranking, typo tolerance, filters and facets, vector and semantic search, and clustering.
+- **Apryse is a document SDK.** It understands the PDF itself: it extracts text accurately, OCRs scans, knows
+  where every word is on the page, and can highlight, redact, annotate or display the result.
+
+A search engine finds *which* document matches. Apryse makes sure accurate text gets *into* the engine and
+takes the user to the exact spot *in* the document.
+
+| Need | Elasticsearch / Azure AI Search | Apryse Server SDK |
+|---|---|---|
+| Millions of documents, many concurrent users, clustering | ✅ Built for this | ❌ Not a search engine (the POC's index suits roughly 1M pages) |
+| Relevance tuning, typo tolerance, synonyms, facets, semantic/vector search | ✅ Strong | ❌ Basic (AND / phrase / prefix + tf-idf) |
+| Accurate text from difficult PDFs (reading order, ligatures, multi-column layouts) | ⚠️ Depends on the extractor (Elastic usually uses Apache Tika; Azure uses its own document cracking) | ✅ Core strength |
+| Exact word positions on the page for in-document highlighting | ❌ Returns matching text fragments, not page coordinates | ✅ Highlight quads per match |
+| OCR for scanned PDFs | ⚠️ Separate component (Tika + Tesseract, or Azure AI enrichment billed per page) | ✅ Built into the same SDK |
+| Acting on results: redact, annotate, stamp, convert, view | ❌ Out of scope | ✅ Same SDK, plus WebViewer |
+| Fully on-premises / offline, no data leaving the network | Elastic ✅ (self-hosted) · Azure ❌ (cloud) | ✅ |
+| Infrastructure | A cluster or cloud service to operate | A library inside the app |
+
+### When Apryse alone is the right call
+
+- Small to medium collections: thousands of files, up to roughly 1M pages.
+- On-premises or air-gapped requirements (legal, government, financial data).
+- The core need is "find it, then show, highlight or redact it in the document", not internet-style ranking.
+- No appetite for running a search cluster, or for per-page cloud OCR and enrichment costs.
+
+### When to pair Apryse with Elasticsearch / Azure AI Search
+
+- Very large volume, heavy concurrent use, or advanced relevance and semantic search.
+- The customer already runs one of them. Apryse becomes the extraction, OCR and highlighting layer in front of it.
+  In this POC only the index store (`SearchIndex.cs`) would change.
+
+### Fair notes on the alternatives
+
+- Azure pairs AI Search with **Azure Document Intelligence**, which does return layout and word positions. That's
+  a fair comparison for coordinates, but it's cloud-only, billed per page, and still doesn't redact, annotate or display.
+- **Elasticsearch + Tika** is free and fine for clean digital PDFs. The differences show up on difficult files
+  (layout, scans) and in what happens after the search.
+- Prove claims with a head-to-head test on the prospect's documents: extraction accuracy (missed phrases,
+  reading-order errors), scanned-page coverage, and cost per 1,000 pages.
+
+> **Pitch:** "Keep Elastic or Azure for search at scale if you need it. Apryse makes sure every PDF, including
+> scanned ones, gets indexed accurately on your own servers, and takes users straight to the highlighted word,
+> ready to redact or annotate, in one SDK."
+
+---
+
+## 6. Production plan
+
+1. **Ingestion service.** Pick up new or changed files from a watched folder or upload queue → extract → update
+   the index. Run OCR **once** at ingestion and store the searchable PDF. Track failed and encrypted files.
+2. **Search API (ASP.NET).** Keep the index in memory. `GET /search?q=` returns file, page, snippet and score;
+   `GET /locate?file=&page=&q=` returns quads for the viewer (WebViewer can draw them in the browser).
+3. **Storage as volume grows** (Apryse extraction and locate stay unchanged; only the index store changes):
+   up to ~1M pages → this file index or SQLite FTS5; beyond that or multi-node → Lucene.NET,
+   Elasticsearch/OpenSearch, or Azure AI Search.
+4. **Tuning.** `--threads` ≈ physical cores (extraction is CPU-bound); split the index per tenant or folder; add
+   stemming, fuzzy matching or language-specific tokenization if needed.
+5. **Edge cases.** Password-protected PDFs (supply the password via `InitStdSecurityHandler`), words hyphenated
+   across lines, very large files (already processed one page at a time).
+
+---
+
+## 7. Setup and usage
+
+Prerequisites:
+- .NET SDK 8+ (builds net48)
+- The Apryse Server SDK for .NET Framework (`PDFNetDotNet4`, not included in this repo)
+- An Apryse license key (trial: https://dev.apryse.com)
 
 ```
 set APRYSE_LICENSE_KEY=<your key>
-dotnet build -c Release -p:ApryseSdkDir=C:\path	o\PDFNetDotNet4
-set E=bin\Release
-et48\MultiPdfSearchPOC.exe
+dotnet build -c Release -p:ApryseSdkDir=C:\path\to\PDFNetDotNet4
+set E=bin\Release\net48\MultiPdfSearchPOC.exe
 
 %E% index  C:\docs --index docs.idx [--threads 8] [--ocr] [--resources <SDK>\Lib\Windows]
 %E% search "\"john smith\" invoice" --index docs.idx --top 20 --locate --annotate out\hits
@@ -50,19 +231,23 @@ et48\MultiPdfSearchPOC.exe
 %E% scan   C:\docs "john smith"      (brute-force baseline, for comparison)
 ```
 
-`--ocr` needs the OCR module (`OCRModule.exe` in the SDK's `Lib\Windows`); it is auto-detected when the exe runs
-inside the SDK tree, otherwise pass `--resources`.
+Query syntax:
 
-## Production plan
+| Query | Meaning |
+|---|---|
+| `invoice total` | Both words on the same page (AND) |
+| `"john smith"` | Exact phrase: whole words, case-insensitive, any spacing or punctuation between them |
+| `paym*` | Prefix wildcard (payment, payments, …) |
 
-1. **Ingestion service**: watch folder / upload queue → extract → update index. Run OCR **once** at ingestion
-   and store the searchable PDF (then `--locate` also works for scanned pages). Track failed/encrypted files.
-2. **Search API** (ASP.NET): keep the index resident in memory; `GET /search?q=` returns file/page/snippet;
-   `GET /locate?file=&page=&q=` returns quads for the viewer (WebViewer can draw them client-side).
-3. **Scale-out of storage** (same Apryse extraction, swap the index store only):
-   up to ~1M pages → this in-memory/file index or SQLite FTS5; beyond that or multi-node → Lucene.NET,
-   Elasticsearch/OpenSearch, or Azure AI Search. The extraction and locate steps stay unchanged.
-4. **Tuning**: `--threads` ≈ physical cores (extraction is CPU-bound); sharding the index per tenant/folder;
-   language-specific tokenization (CJK, Thai) and stemming/fuzzy matching if needed.
-5. **Edge cases**: password-protected PDFs (pass the password via `InitStdSecurityHandler`), hyphenated
-   line breaks, very large files (stream page by page – already done).
+`--ocr` needs the OCR module (`OCRModule.exe` in the SDK's `Lib\Windows`). It is found automatically when the exe
+runs inside the SDK folder; otherwise pass `--resources`.
+
+Sample output:
+
+```
+Query ["john smith"]: 1 page(s) in 1 file(s), 1 match(es) - 0.12 ms
+    5.35  credit card numbers.pdf  p.1  (1x)
+          Carrie Underwood: 1234-5678-3456-8494 [John Smith]: 8374-3938-3198-0989 Edward Harrison: …
+Exact locations (PDFNet TextSearch on hit pages only):
+  credit card numbers.pdf p.1: "John Smith" @ [72.0,694.3,121.3,703.8]
+```
