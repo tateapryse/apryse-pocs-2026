@@ -1,0 +1,14 @@
+bin/
+obj/
+out/
+*.idx
+*.idx.tmp
+*_hits.pdf
+.vs/
+*.user
+
+# Apryse SDK binaries and license keys must never be committed
+PDFNet.dll
+PDFNet.xml
+**/LicenseKey.local.cs
+.env

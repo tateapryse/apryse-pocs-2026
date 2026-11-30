@@ -1,0 +1,31 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    Multi-PDF keyword search POC – Apryse Server SDK (PDFNet .NET Framework 4.x build) only.
+    The SDK is NOT included in this repo. Point the build at your local SDK folder:
+      dotnet build -c Release -p:ApryseSdkDir=C:\path\to\PDFNetDotNet4
+    or set the APRYSE_SDK_DIR environment variable.
+  -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net48</TargetFramework>
+    <PlatformTarget>x64</PlatformTarget>
+    <LangVersion>latest</LangVersion>
+    <RootNamespace>MultiPdfSearchPOC</RootNamespace>
+    <ApryseSdkDir Condition="'$(ApryseSdkDir)' == ''">$(APRYSE_SDK_DIR)</ApryseSdkDir>
+    <PDFNetDll>$(ApryseSdkDir)\Lib\PDFNet\x64\PDFNet.dll</PDFNetDll>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Reference Include="PDFNet">
+      <HintPath>$(PDFNetDll)</HintPath>
+      <Private>true</Private>
+    </Reference>
+  </ItemGroup>
+
+  <Target Name="CheckApryseSdk" BeforeTargets="ResolveAssemblyReferences">
+    <Error Condition="!Exists('$(PDFNetDll)')"
+           Text="PDFNet.dll not found at '$(PDFNetDll)'. Pass -p:ApryseSdkDir=&lt;PDFNetDotNet4 folder&gt; or set APRYSE_SDK_DIR." />
+  </Target>
+
+</Project>
