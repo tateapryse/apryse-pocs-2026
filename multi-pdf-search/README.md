@@ -23,6 +23,69 @@ Given a folder of PDFs, it:
 It also includes a **brute-force mode** (`scan`) that searches every page of every file directly with Apryse
 `TextSearch`. This is the "no index" baseline used for speed and accuracy comparison.
 
+### It searches the text *inside* the PDFs, not file names
+
+The POC searches the words printed inside each PDF, page by page. It doesn't search file names
+like Windows Explorer does.
+
+| | Windows folder search | This POC |
+|---|---|---|
+| Searches file names | ✅ Yes, that's mainly what it does | ❌ No |
+| Searches text inside PDFs | ⚠️ Only if Windows Search indexing is on and a PDF filter is installed, and it's often unreliable | ✅ Yes, that's the whole point |
+| Scanned PDFs (images of text) | ❌ No | ✅ With `--ocr` |
+| Tells you **which page** | ❌ Only which file | ✅ File + page number |
+| Shows the matching sentence | ❌ No | ✅ A snippet around the word |
+| Exact position on the page / highlighting | ❌ No | ✅ Coordinates, plus a highlighted copy of the PDF |
+| Exact phrases (`"john smith"`) and wildcards (`pay*`) | Limited | ✅ Yes |
+| Can be built into the prospect's own app or server | ❌ No, it's a desktop feature | ✅ Yes, it's code |
+
+For example, searching `"john smith"` doesn't return a file called *john smith.pdf*. It returns:
+
+```
+credit card numbers.pdf  page 1
+  "…Carrie Underwood: 1234-5678-3456-8494 [John Smith]: 8374-3938-3198-0989…"
+  position on page: [72.0, 694.3, 121.3, 703.8]
+```
+
+The file name doesn't contain "John Smith". The words are printed inside the document, and the POC found them.
+
+### What "index" means
+
+Think of the index at the back of a book. To find "photosynthesis", you don't read all 500 pages. You look it up
+in the index, which says "pages 42, 87, 203", and go straight there.
+
+The POC builds the same thing for the PDFs, a list of every word and the pages it appears on:
+
+```
+"invoice"  → Invoice.pdf p.1, paragraphs_and_tables.pdf p.2
+"smith"    → credit card numbers.pdf p.1
+"payment"  → OASYS...pdf p.5, p.9, p.11
+... (one line for every word in every PDF)
+```
+
+### What tool builds the index?
+
+No external search tool: there's no Elasticsearch, Lucene or database involved. The work splits into two parts:
+
+| Part | What it uses |
+|---|---|
+| **Reading the PDFs** (text on each page, OCR, exact word positions, highlights) | **The Apryse SDK.** This is the only external library. |
+| **The index** (word → pages list, saving and loading it, ranking results) | **Plain C# (`SearchIndex.cs`, ~190 lines), using only what ships with .NET**: lists and dictionaries, `Regex` for phrase matching, `GZipStream` to compress the file, and `Parallel.ForEach` for multi-threading. No NuGet packages or other third-party code. |
+
+Apryse doesn't have a built-in index feature, so this small piece had to be written. Apryse `TextExtractor`
+reads the text off every page (the hard part: fonts, layout, reading order, scanned pages via OCR). The
+C# code splits that text into words, records which pages each word is on, and saves the list to one file
+(`docs.idx`). Apryse is the only thing to install or license.
+
+### Two ways to search: brute force vs. index
+
+| | **Brute force** (`scan` command) | **Index** (`search` command) |
+|---|---|---|
+| How it works | Apryse `TextSearch` opens **every PDF** and reads **every page**, every time you search | Look the word up in the saved index and get the page list instantly |
+| Like | Reading the whole book to find a word | Using the index at the back of the book |
+| Speed (36 PDFs) | 2.5–4.3 seconds per search | ~0.1 milliseconds per search |
+| At 100,000 PDFs | Minutes per search | Still milliseconds |
+
 ### Why "index once, locate on demand"
 
 | Approach | Cost per query | Best for |
@@ -98,8 +161,13 @@ newsletters, a textbook, scientific papers, non-Latin scripts). Machine: 12 logi
 
 ### Accuracy: index vs. Apryse `TextSearch` brute force
 
-Every query was run through the index (`search`) and through a full brute-force `TextSearch` of every page
-of every file (`scan`). The sets of matching file/page pairs were then compared.
+**What this comparison is about.** The index is a shortcut, and the risk with a shortcut is that it misses
+things. To check, the same 12 search words were run both ways:
+
+- **Brute force (`scan`)** is the slow, thorough reference: Apryse `TextSearch` checks every page of every PDF directly.
+- **Index (`search`)** is the fast shortcut: it looks the word up in the saved word → pages list.
+
+The lists of matching file + page pairs from each method were then compared.
 
 | Query | Pages (index) | Pages (brute force) | Agreement |
 |---|---:|---:|---|
@@ -117,8 +185,14 @@ of every file (`scan`). The sets of matching file/page pairs were then compared.
 | energy | 9 | 9 | ✅ identical |
 | **Total** | **128** | **128** | **100% agreement: 0 missed, 0 false hits** |
 
-The index loses nothing compared with searching every PDF directly, and its hit coordinates come from the same
-`TextSearch` engine. Example: `"john smith"` → `credit card numbers.pdf` p.1 at `[72.0, 694.3, 121.3, 703.8]`.
+**What it proved:** both methods found exactly the same 128 pages. The shortcut missed nothing and added nothing
+wrong, so you get brute-force results at index speed. Hit coordinates also come from the same `TextSearch`
+engine. Example: `"john smith"` → `credit card numbers.pdf` p.1 at `[72.0, 694.3, 121.3, 703.8]`.
+
+**What it doesn't prove:** it shows the index is *consistent with Apryse's own text search*. It doesn't prove
+Apryse read the text correctly in the first place, because both methods rely on Apryse's text reading. Proving
+that needs a different test: compare Apryse with another extractor (such as Apache Tika), or check results by
+hand on the prospect's documents.
 
 ### Performance
 
