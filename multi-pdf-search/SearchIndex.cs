@@ -34,11 +34,12 @@ namespace MultiPdfSearchPOC
     sealed class SearchIndex
     {
         const int Magic = 0x58444950;          // "PIDX"
-        const int Version = 1;
+        const int Version = 2;                 // v2: postings carry term frequency per page
 
         public readonly List<DocEntry> Docs = new List<DocEntry>();
         public readonly List<PageEntry> Pages = new List<PageEntry>();
         Dictionary<string, int[]> _postings = new Dictionary<string, int[]>(StringComparer.Ordinal);
+        Dictionary<string, ushort[]> _tf = new Dictionary<string, ushort[]>(StringComparer.Ordinal);   // parallel to _postings
         string[] _sortedTerms = Array.Empty<string>();   // for prefix (wildcard) lookups
 
         public int TermCount => _postings.Count;
@@ -62,16 +63,22 @@ namespace MultiPdfSearchPOC
 
         public void BuildPostings()
         {
-            var tmp = new Dictionary<string, List<int>>(StringComparer.Ordinal);
+            var tmp = new Dictionary<string, (List<int> pids, List<ushort> tf)>(StringComparer.Ordinal);
+            var counts = new Dictionary<string, int>(StringComparer.Ordinal);
             for (int pid = 0; pid < Pages.Count; pid++)
             {
-                foreach (var tok in Tokenize(Pages[pid].Text).Distinct())
+                counts.Clear();
+                foreach (var tok in Tokenize(Pages[pid].Text))
+                    counts[tok] = counts.TryGetValue(tok, out int c) ? c + 1 : 1;
+                foreach (var kv in counts)
                 {
-                    if (!tmp.TryGetValue(tok, out var list)) tmp[tok] = list = new List<int>();
-                    list.Add(pid);                         // pids are visited in ascending order => already sorted
+                    if (!tmp.TryGetValue(kv.Key, out var e)) tmp[kv.Key] = e = (new List<int>(), new List<ushort>());
+                    e.pids.Add(pid);                       // pids are visited in ascending order => already sorted
+                    e.tf.Add((ushort)Math.Min(kv.Value, ushort.MaxValue));
                 }
             }
-            _postings = tmp.ToDictionary(kv => kv.Key, kv => kv.Value.ToArray(), StringComparer.Ordinal);
+            _postings = tmp.ToDictionary(kv => kv.Key, kv => kv.Value.pids.ToArray(), StringComparer.Ordinal);
+            _tf = tmp.ToDictionary(kv => kv.Key, kv => kv.Value.tf.ToArray(), StringComparer.Ordinal);
             _sortedTerms = _postings.Keys.OrderBy(k => k, StringComparer.Ordinal).ToArray();
         }
 
@@ -94,6 +101,17 @@ namespace MultiPdfSearchPOC
         }
 
         public int DocFrequencyPages(string term) => GetPostings(term).Length;
+
+        /// <summary>How many times term occurs on page pid (0 if not at all). Binary search in the posting list.</summary>
+        public int TermFrequency(string term, int pid)
+        {
+            if (!_postings.TryGetValue(term, out var p)) return 0;
+            int i = Array.BinarySearch(p, pid);
+            return i >= 0 ? _tf[term][i] : 0;
+        }
+
+        /// <summary>Every indexed term with the number of pages it appears on (used to auto-pick benchmark queries).</summary>
+        public IEnumerable<(string term, int pages)> Terms() => _postings.Select(kv => (kv.Key, kv.Value.Length));
 
         // ------------------------------------------------------------------ persistence
 
@@ -126,7 +144,12 @@ namespace MultiPdfSearchPOC
                     w.Write(kv.Key);
                     w.Write(kv.Value.Length);
                     int prev = 0;
-                    foreach (int pid in kv.Value) { Write7Bit(w, pid - prev); prev = pid; }   // delta + varint
+                    var tf = _tf[kv.Key];
+                    for (int j = 0; j < kv.Value.Length; j++)
+                    {
+                        Write7Bit(w, kv.Value[j] - prev); prev = kv.Value[j];             // delta + varint
+                        Write7Bit(w, tf[j]);
+                    }
                 }
             }
             if (File.Exists(path)) File.Delete(path);
@@ -158,15 +181,17 @@ namespace MultiPdfSearchPOC
 
                 int nt = r.ReadInt32();
                 var dict = new Dictionary<string, int[]>(nt, StringComparer.Ordinal);
+                var tfs = new Dictionary<string, ushort[]>(nt, StringComparer.Ordinal);
                 for (int i = 0; i < nt; i++)
                 {
                     string term = r.ReadString();
-                    var arr = new int[r.ReadInt32()];
+                    int n = r.ReadInt32();
+                    var arr = new int[n]; var tf = new ushort[n];
                     int prev = 0;
-                    for (int j = 0; j < arr.Length; j++) { prev += Read7Bit(r); arr[j] = prev; }
-                    dict[term] = arr;
+                    for (int j = 0; j < n; j++) { prev += Read7Bit(r); arr[j] = prev; tf[j] = (ushort)Read7Bit(r); }
+                    dict[term] = arr; tfs[term] = tf;
                 }
-                idx._postings = dict;
+                idx._postings = dict; idx._tf = tfs;
                 idx._sortedTerms = dict.Keys.OrderBy(k => k, StringComparer.Ordinal).ToArray();
             }
             return idx;

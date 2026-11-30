@@ -4,7 +4,9 @@ Keyword search across a large collection of PDFs using **only the Apryse Server 
 No third-party search engine or PDF library is required.
 
 - **Stack:** C#, .NET Framework 4.8, x64, Apryse Server SDK (`PDFNet.dll`)
-- **Status:** functional POC, verified on the SDK's sample set (36 PDFs / 210 pages)
+- **Status:** functional POC, verified on the SDK's sample set (36 PDFs / 210 pages) and a 1,140-file volume set
+- **Evaluation kit:** a zip you hand to a prospect. They run it on their own PDFs and get a local HTML report.
+  See [section 8](#8-evaluation-kit-for-prospects).
 
 ---
 
@@ -106,14 +108,15 @@ INGEST (once, parallel – one PDFDoc per thread)
   PDFDoc(path) → InitSecurityHandler()           encrypted/corrupt files are skipped and reported
     for each page: TextExtractor.Begin(page) → GetAsText()
     empty page + --ocr: copy page to scratch PDFDoc → OCRModule.ProcessPDF → TextExtractor
-  → page text + inverted index (term → sorted page ids, delta+varint encoded, gzip) → docs.idx
+  → page text + inverted index (term → sorted page ids + count per page, delta+varint encoded, gzip) → docs.idx
   incremental: files with unchanged size + last-modified time are reused without being opened
 
 QUERY (in memory, sub-millisecond)
   parse:   invoice total → AND     "john smith" → phrase     pay* → prefix (binary search on sorted terms)
   lookup:  intersect postings lists, smallest first → candidate pages
-  verify:  whole-word / phrase regex against stored page text (rejects non-adjacent phrase words)
-  rank:    tf-idf score per page → sorted hits + snippet with the match in [brackets]
+  verify:  phrases only – regex against stored page text (rejects non-adjacent phrase words);
+           single words need no text scan (their count per page is stored in the index)
+  rank:    tf-idf score per page → sorted hits; snippets (match in [brackets]) built for the top N only
 
 LOCATE (optional, only the pages that matched)
   TextSearch.Begin(doc, pattern, e_whole_word | e_highlight | e_page_stop, page, page) → Run()
@@ -125,11 +128,14 @@ LOCATE (optional, only the pages that matched)
 
 | File | Responsibility |
 |---|---|
-| `Program.cs` | CLI commands (`index`, `search`, `repl`, `scan`), options, PDFNet initialization, OCR resource setup |
-| `Indexer.cs` | Parallel extraction, incremental re-indexing, OCR fallback for scanned pages |
-| `SearchIndex.cs` | Tokenizer, inverted index, prefix lookup, binary index file format (save/load) |
+| `Program.cs` | CLI commands (`index`, `search`, `repl`, `scan`, `report`), the double-click wizard, PDFNet initialization, OCR resource setup |
+| `Indexer.cs` | Parallel extraction (largest files first, load-balanced), incremental re-indexing, OCR fallback for scanned pages |
+| `SearchIndex.cs` | Tokenizer, inverted index with per-page term counts, prefix lookup, binary index file format (save/load) |
 | `Searcher.cs` | Query parsing, posting intersection, phrase verification, ranking/snippets, locate + highlight, brute-force baseline |
-| `LicenseKey.cs` | Reads the license key from the `APRYSE_LICENSE_KEY` environment variable |
+| `Evaluation.cs` | The `report` benchmark: collection profile, ingestion, thread scaling, projections, search load test, accuracy check |
+| `ReportWriter.cs` | Writes the self-contained `report.html` (works offline, light/dark) and `results.json` |
+| `LicenseKey.cs` | License key from `APRYSE_LICENSE_KEY`, else `license-key.txt` next to the exe, else a prompt |
+| `kit/pack.ps1`, `kit/START-HERE.txt` | Builds the prospect evaluation kit zip, plus the prospect's instructions |
 
 ---
 
@@ -207,10 +213,21 @@ hand on the prospect's documents.
 | Exact highlight positions for hits | ~70–100 ms |
 | Full build with `--ocr` | 40 s (text recovered on 5 scanned pages) |
 
+**Volume run** (`report` command, 1,140 files / 3,680 pages built from copies of the sample files, no OCR,
+laptop i7-1265U: 10 physical / 12 logical cores):
+
+| Measurement | Result |
+|---|---|
+| Ingestion, whole collection | 17 s = **216 pages/s** |
+| Thread scaling (1 → 2 → 4 → 12 threads) | 64 → 109 → 146 → 164 pages/s (flattens at ~4 threads on this power-limited laptop CPU) |
+| Search, 12 concurrent users for 10 s | **3,600–8,800 searches/s, p95 5–18 ms** (depending on how common the auto-picked phrases are) |
+| Accuracy vs. brute-force `TextSearch` (10 queries, 876 files / 3,019 pages) | **3,615 / 3,615 pages: 100% recall, 100% precision** |
+| Index vs. brute force | ~16–17 s per brute-force query vs. 0.1–13 ms per index query |
+
 ### Known limitations
 
-- **Small test set.** Tested on 210 pages only. Validate on the prospect's own documents and at their volume
-  (build time, index size, memory, query time).
+- **Test data.** Tested on 210 sample pages, plus a 3,680-page volume set made of copies of those files.
+  Validate on the prospect's own documents and at their volume: that is what the evaluation kit (section 8) is for.
 - **OCR-only pages.** Hits are page-level, because the source PDF has no text layer to highlight. In production,
   OCR once at ingestion and keep the searchable PDF, which also removes the 40 s OCR cost from re-indexing.
 - **No text found.** 9 pages had no text even after OCR (blank or graphics only).
@@ -303,6 +320,8 @@ set E=bin\Release\net48\MultiPdfSearchPOC.exe
 %E% search "\"john smith\" invoice" --index docs.idx --top 20 --locate --annotate out\hits
 %E% repl   --index docs.idx          (index stays loaded in memory, like a server)
 %E% scan   C:\docs "john smith"      (brute-force baseline, for comparison)
+%E% report C:\docs [--ocr] [--anonymize] [--queries "a;b"] [--out dir]   (full evaluation → report.html)
+%E%                                   (no arguments: guided wizard, as used in the kit)
 ```
 
 Query syntax:
@@ -325,3 +344,63 @@ Query ["john smith"]: 1 page(s) in 1 file(s), 1 match(es) - 0.12 ms
 Exact locations (PDFNet TextSearch on hit pages only):
   credit card numbers.pdf p.1: "John Smith" @ [72.0,694.3,121.3,703.8]
 ```
+
+---
+
+## 8. Evaluation kit for prospects
+
+The kit is a self-contained zip that lets a prospect prove the approach **on their own PDFs, on their own machine**,
+without installing anything or sending documents anywhere. They unzip it, double-click it, point it at a folder,
+and get an HTML report.
+
+### What the prospect does
+
+1. Unzip `Apryse-PDF-Search-Eval.zip` and double-click `Run-Evaluation.bat`, or drag a PDF folder onto `ApryseSearchEval.exe`.
+2. Enter the folder and answer two questions: OCR scanned pages (Y/N), and anonymize the report (Y/N).
+3. The report opens in their browser when finished, typically in 1–5 minutes for a few thousand files.
+
+Instructions for the prospect are in [`kit/START-HERE.txt`](kit/START-HERE.txt), which ships inside the zip.
+
+### What the report shows
+
+| Section | What it answers |
+|---|---|
+| Summary | Headline tiles: files/pages, ingestion speed, accuracy, search p95 under load, unreadable files, scanned pages, time for 1M pages |
+| 1. Collection | Files, pages, text vs. scanned pages, password-protected or damaged files (listed) |
+| 2. Ingestion | Extraction time and throughput, index build/size/load time, peak memory, OCR speed, slowest files |
+| 3. Scaling | Pages/s at 1, 2, 4 … N threads (chart + table): does adding cores add throughput? |
+| 4. Volume projection | Time for 100k / 1M / 10M pages on this machine and on 4 machines, for digital PDFs and for their own scanned/digital mix |
+| 5. Search speed | Per-query latency (auto-picked rare/common words, phrases, AND, wildcard, plus their own `--queries`), locate time, many concurrent users |
+| 6. Accuracy | Index vs. brute-force Apryse `TextSearch` on every page: recall, precision, and any differences listed |
+| 7. Samples | Real hits with context, plus a highlighted copy of one matching PDF |
+| 8–9. Notes and method | Caveats generated from the data (small sample, scanned share, OCR cost) and exactly how each figure was measured |
+
+Outputs, all in `reports\<date-time>\` next to the exe: `report.html`, `results.json` (all measurements),
+`files.csv` (per-file detail), `index.idx`, and `highlighted\`.
+**Anonymize** replaces file names, folder, machine name and every content-derived query word, so the prospect
+can send `report.html` and `results.json` back to you safely.
+
+### Building the kit
+
+```powershell
+# from multi-pdf-search\
+.\kit\pack.ps1 -SdkDir C:\path\to\PDFNetDotNet4 [-LicenseKey <prospect trial key>] [-OcrLanguages eng,deu] [-NoOcr]
+# → dist\Apryse-PDF-Search-Eval.zip  (~51 MB with English OCR)
+```
+
+The zip contains the app, `PDFNet.dll`, the OCR module with the chosen languages, `START-HERE.txt`,
+`Run-Evaluation.bat`, and optionally `license-key.txt`.
+
+> ⚠️ **License key:** pass a prospect **trial/evaluation** key with `-LicenseKey`, never an internal or OEM key.
+> Without `-LicenseKey` the tool asks for a key on first run (free trial keys: https://dev.apryse.com).
+> The kit includes Apryse binaries, so share it only under your evaluation terms. `dist/` is git-ignored.
+
+### Tips for a convincing evaluation
+
+- Ask for a **representative sample** of 1,000–10,000 files, including their worst cases (scans, huge files,
+  password-protected files, odd layouts). Many more files than CPU cores gives a clean scaling curve.
+- Agree on **pass/fail targets** first (e.g. "1M pages in under 8 h, p95 search under 200 ms, recall ≥ 99%"),
+  then read them straight off the report.
+- Ask them to add their own real searches with `--queries "term;\"exact phrase\""`.
+- Run it once on the **target server hardware**. Laptop CPUs flatten out early in the scaling test.
+

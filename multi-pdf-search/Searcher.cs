@@ -58,7 +58,8 @@ namespace MultiPdfSearchPOC
     {
         // ================================================================== 1) indexed search (fast path)
 
-        public static List<PageHit> Search(SearchIndex idx, List<Clause> clauses)
+        /// <param name="snippets">Build text snippets for the best N hits only (the rest get none) – snippets need a text scan.</param>
+        public static List<PageHit> Search(SearchIndex idx, List<Clause> clauses, int snippets = 20)
         {
             if (clauses.Count == 0) return new List<PageHit>();
             int n = idx.Pages.Count;
@@ -72,7 +73,8 @@ namespace MultiPdfSearchPOC
                     int[] p = (c.Prefix && t == c.Tokens.Length - 1) ? idx.GetPrefixPostings(c.Tokens[t]) : idx.GetPostings(c.Tokens[t]);
                     set = set == null ? p : Intersect(set, p);
                 }
-                return (clause: c, pages: set);
+                double idf = Math.Log(1.0 + (double)n / Math.Max(1, set.Length));
+                return (clause: c, pages: set, idf);
             }).ToList();
 
             // AND across clauses, smallest list first.
@@ -80,25 +82,43 @@ namespace MultiPdfSearchPOC
             foreach (var pc in perClause.OrderBy(x => x.pages.Length))
                 candidates = candidates == null ? pc.pages : Intersect(candidates, pc.pages);
 
-            // Verify phrases / word boundaries against stored page text, score with tf-idf, build snippets.
-            var hits = new ConcurrentBag<PageHit>();
-            Parallel.ForEach(candidates, pid =>
+            // Single words: frequency comes straight from the index (no text scan).
+            // Phrases: must be verified against page text (words must be adjacent) – the regex count is the frequency.
+            // Prefix: presence only (counted as 1 per page).
+            bool needsScan = perClause.Any(pc => pc.clause.Tokens.Length > 1);
+            var hits = new PageHit[candidates.Length];
+            Action<int> score = i =>
             {
-                string text = idx.Pages[pid].Text;
-                double score = 0; int total = 0; Match first = null;
+                int pid = candidates[i];
+                double sc = 0; int total = 0;
                 foreach (var pc in perClause)
                 {
-                    var ms = pc.clause.Matcher.Matches(text);
-                    if (ms.Count == 0) return;                       // phrase not contiguous on this page => reject
-                    if (first == null || ms[0].Index < first.Index) first = ms[0];
-                    double idf = Math.Log(1.0 + (double)n / Math.Max(1, pc.pages.Length));
-                    score += (1 + Math.Log(ms.Count)) * idf;
-                    total += ms.Count;
+                    int tf;
+                    if (pc.clause.Tokens.Length > 1) tf = pc.clause.Matcher.Matches(idx.Pages[pid].Text).Count;
+                    else if (pc.clause.Prefix) tf = 1;
+                    else tf = idx.TermFrequency(pc.clause.Tokens[0], pid);
+                    if (tf == 0) return;                                  // phrase words not adjacent on this page => reject
+                    sc += (1 + Math.Log(tf)) * pc.idf;
+                    total += tf;
                 }
-                hits.Add(new PageHit { PageId = pid, Score = score, MatchCount = total, Snippet = MakeSnippet(text, first) });
-            });
+                hits[i] = new PageHit { PageId = pid, Score = sc, MatchCount = total };
+            };
+            if (needsScan && candidates.Length > 500) Parallel.For(0, candidates.Length, score);
+            else for (int i = 0; i < candidates.Length; i++) score(i);
 
-            return hits.OrderByDescending(h => h.Score).ThenBy(h => h.PageId).ToList();
+            var ranked = hits.Where(h => h != null).OrderByDescending(h => h.Score).ThenBy(h => h.PageId).ToList();
+            foreach (var h in ranked.Take(snippets))
+            {
+                string text = idx.Pages[h.PageId].Text;
+                Match first = null;
+                foreach (var pc in perClause)
+                {
+                    var m = pc.clause.Matcher.Match(text);
+                    if (m.Success && (first == null || m.Index < first.Index)) first = m;
+                }
+                h.Snippet = first == null ? "" : MakeSnippet(text, first);
+            }
+            return ranked;
         }
 
         static int[] Intersect(int[] a, int[] b)
@@ -116,8 +136,9 @@ namespace MultiPdfSearchPOC
         static string MakeSnippet(string text, Match m, int ctx = 60)
         {
             int s = Math.Max(0, m.Index - ctx), e = Math.Min(text.Length, m.Index + m.Length + ctx);
-            return (s > 0 ? "…" : "") + text.Substring(s, m.Index - s) + "[" + m.Value + "]" +
-                   text.Substring(m.Index + m.Length, e - m.Index - m.Length) + (e < text.Length ? "…" : "");
+            string snip = (s > 0 ? "…" : "") + text.Substring(s, m.Index - s) + "[" + m.Value + "]" +
+                          text.Substring(m.Index + m.Length, e - m.Index - m.Length) + (e < text.Length ? "…" : "");
+            return snip.Replace('\n', ' ');
         }
 
         // ================================================================== 2) exact locations (only for hit pages)
@@ -126,9 +147,11 @@ namespace MultiPdfSearchPOC
         /// Re-opens only the documents that matched and runs PDFNet TextSearch restricted to the hit pages,
         /// returning exact quads (for viewer highlighting) and optionally writing highlighted copies.
         /// </summary>
-        public static void Locate(SearchIndex idx, List<PageHit> hits, List<Clause> clauses, string annotateDir)
+        public static int Locate(SearchIndex idx, List<PageHit> hits, List<Clause> clauses, string annotateDir, bool quiet = false)
         {
             if (annotateDir != null) Directory.CreateDirectory(annotateDir);
+            Action<string> log = quiet ? (Action<string>)(_ => { }) : Console.WriteLine;
+            int located = 0;
 
             foreach (var g in hits.GroupBy(h => idx.Pages[h.PageId].DocId))
             {
@@ -140,14 +163,15 @@ namespace MultiPdfSearchPOC
                     foreach (var h in g.OrderBy(x => idx.Pages[x.PageId].PageNum))
                     {
                         var pe = idx.Pages[h.PageId];
-                        if (pe.FromOcr) { Console.WriteLine($"  {Path.GetFileName(de.Path)} p.{pe.PageNum}: (OCR-only page – no text layer in source, page-level hit)"); continue; }
+                        if (pe.FromOcr) { log($"  {Path.GetFileName(de.Path)} p.{pe.PageNum}: (OCR-only page – no text layer in source, page-level hit)"); continue; }
 
                         foreach (var c in clauses)
                         {
                             foreach (var (matchText, quads) in TextSearchPage(doc, c, pe.PageNum))
                             {
                                 var bb = BoundingBox(quads);
-                                Console.WriteLine($"  {Path.GetFileName(de.Path)} p.{pe.PageNum}: \"{matchText}\" @ [{bb.x1:F1},{bb.y1:F1},{bb.x2:F1},{bb.y2:F1}]");
+                                located++;
+                                log($"  {Path.GetFileName(de.Path)} p.{pe.PageNum}: \"{matchText}\" @ [{bb.x1:F1},{bb.y1:F1},{bb.x2:F1},{bb.y2:F1}]");
                                 if (annotateDir != null) { AddHighlight(doc, pe.PageNum, quads); annotCount++; }
                             }
                         }
@@ -156,10 +180,11 @@ namespace MultiPdfSearchPOC
                     {
                         string outPath = Path.Combine(annotateDir, Path.GetFileNameWithoutExtension(de.Path) + "_hits.pdf");
                         doc.Save(outPath, SDFDoc.SaveOptions.e_linearized);
-                        Console.WriteLine($"  -> wrote {outPath} ({annotCount} highlights)");
+                        log($"  -> wrote {outPath} ({annotCount} highlights)");
                     }
                 }
             }
+            return located;
         }
 
         static IEnumerable<(string text, double[] quads)> TextSearchPage(PDFDoc doc, Clause c, int pageNum)
@@ -229,6 +254,36 @@ namespace MultiPdfSearchPOC
         }
 
         // ================================================================== 3) brute-force baseline (no index)
+
+        /// <summary>Brute-force TextSearch (whole word) over the given files; returns every (file, page) that matched.</summary>
+        public static HashSet<(string path, int page)> BruteForceFind(IList<string> files, string pattern, int threads)
+        {
+            var found = new ConcurrentBag<(string, int)>();
+            Parallel.ForEach(files, new ParallelOptions { MaxDegreeOfParallelism = threads }, f =>
+            {
+                try
+                {
+                    using (var doc = new PDFDoc(f))
+                    {
+                        if (!doc.InitSecurityHandler()) return;
+                        using (var ts = new TextSearch())
+                        using (var hl = new Highlights())
+                        {
+                            ts.Begin(doc, pattern, (int)(TextSearch.SearchMode.e_whole_word | TextSearch.SearchMode.e_page_stop), -1, -1);
+                            int pg = 0; string res = "", amb = "";
+                            while (true)
+                            {
+                                var code = ts.Run(ref pg, ref res, ref amb, hl);
+                                if (code == TextSearch.ResultCode.e_found) found.Add((f, pg));
+                                else if (code == TextSearch.ResultCode.e_done) break;
+                            }
+                        }
+                    }
+                }
+                catch (Exception) { /* unreadable files are reported by the extraction step */ }
+            });
+            return new HashSet<(string, int)>(found);
+        }
 
         /// <summary>Direct TextSearch over every page of every file, in parallel. Good for ad-hoc / small sets; O(corpus) per query.</summary>
         public static void BruteForceScan(string folder, string pattern, int threads)

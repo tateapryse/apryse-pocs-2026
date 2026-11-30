@@ -22,7 +22,10 @@ namespace MultiPdfSearchPOC
     {
         static int Main(string[] args)
         {
-            if (args.Length == 0 || args[0] == "help" || args[0] == "-h") { Usage(); return 0; }
+            // Double-clicked (no args) or a folder dragged onto the exe => guided evaluation wizard.
+            if (args.Length == 0) return Wizard(null);
+            if (args.Length == 1 && Directory.Exists(args[0].Trim('"'))) return Wizard(args[0].Trim('"'));
+            if (args[0] == "help" || args[0] == "-h" || args[0] == "--help") { Usage(); return 0; }
 
             var opt = ParseOptions(args.Skip(1).ToArray(), out var positional);
             string indexPath = Path.GetFullPath(opt.TryGetValue("index", out var ip) ? ip : "pdf-search.idx");
@@ -64,6 +67,25 @@ namespace MultiPdfSearchPOC
                         break;
                     }
 
+                    case "report":
+                    {
+                        Require(positional, 1, "report <folder>");
+                        var eo = new EvalOptions
+                        {
+                            Folder = positional[0], Threads = threads,
+                            OutDir = opt.TryGetValue("out", out var od) ? Path.GetFullPath(od) : DefaultReportDir(),
+                            Ocr = opt.ContainsKey("ocr"), Anonymize = opt.ContainsKey("anonymize"),
+                            Scaling = !opt.ContainsKey("no-scaling"), Samples = !opt.ContainsKey("no-samples"),
+                            Queries = opt.TryGetValue("queries", out var qs) ? qs.Split(';').ToList() : new List<string>(),
+                        };
+                        if (opt.TryGetValue("users", out var us)) eo.Users = int.Parse(us);
+                        if (opt.TryGetValue("seconds", out var ss)) eo.ConcurrentSeconds = int.Parse(ss);
+                        if (opt.TryGetValue("accuracy-pages", out var ap)) eo.AccuracyMaxPages = int.Parse(ap);
+                        if (eo.Ocr) EnableOcr(opt);
+                        RunReport(eo, open: opt.ContainsKey("open"));
+                        break;
+                    }
+
                     case "scan":
                         Require(positional, 2, "scan <folder> \"<text>\"");
                         Searcher.BruteForceScan(positional[0], string.Join(" ", positional.Skip(1)), threads);
@@ -83,7 +105,7 @@ namespace MultiPdfSearchPOC
             int top = opt.TryGetValue("top", out var tp) ? int.Parse(tp) : 20;
             var clauses = Clause.Parse(query);
             var sw = Stopwatch.StartNew();
-            var hits = Searcher.Search(idx, clauses);
+            var hits = Searcher.Search(idx, clauses, snippets: top);
             double ms = sw.Elapsed.TotalMilliseconds;
 
             int docCount = hits.Select(h => idx.Pages[h.PageId].DocId).Distinct().Count();
@@ -107,13 +129,83 @@ namespace MultiPdfSearchPOC
             }
         }
 
+        static void RunReport(EvalOptions eo, bool open)
+        {
+            var total = Stopwatch.StartNew();
+            Console.WriteLine($"Evaluating {Path.GetFullPath(eo.Folder)}");
+            Console.WriteLine($"Report folder: {eo.OutDir}");
+            var results = Evaluation.Run(eo);
+            string html = ReportWriter.Write(results, eo.OutDir);
+            Console.WriteLine($"\nDone in {total.Elapsed.TotalMinutes:F1} min. Report: {html}");
+            if (open && Environment.GetEnvironmentVariable("APRYSE_EVAL_NO_OPEN") == null) { try { Process.Start(html); } catch { } }
+        }
+
+        /// <summary>Guided mode for prospects: ask a few questions, run the evaluation, open the report.</summary>
+        static int Wizard(string folder)
+        {
+            Console.WriteLine("==============================================================");
+            Console.WriteLine(" Apryse PDF Search Evaluation Kit");
+            Console.WriteLine(" Measures text extraction, indexing, search speed and accuracy");
+            Console.WriteLine(" on YOUR PDFs. Everything runs locally - nothing is uploaded.");
+            Console.WriteLine("==============================================================\n");
+            try
+            {
+                while (string.IsNullOrWhiteSpace(folder) || !Directory.Exists(folder))
+                {
+                    if (folder != null) Console.WriteLine("  Folder not found, try again.");
+                    Console.Write("Folder containing your PDFs (you can drag it into this window): ");
+                    folder = (Console.ReadLine() ?? "").Trim().Trim('"');
+                    if (folder.Length == 0) folder = null;
+                }
+
+                PDFNet.Initialize(PDFTronLicense.Key);
+                var eo = new EvalOptions { Folder = folder, OutDir = DefaultReportDir() };
+                var opt = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+
+                if (TryEnableOcr(opt, quiet: true))
+                    eo.Ocr = Ask("Run OCR on scanned pages? Slower, but makes scanned pages searchable", false);
+                eo.Anonymize = Ask("Anonymize file names and words in the report (to share it with Apryse)", false);
+                Console.WriteLine();
+
+                RunReport(eo, open: true);
+                return 0;
+            }
+            catch (Exception e) { Console.Error.WriteLine("\nError: " + e.Message); return 2; }
+            finally
+            {
+                try { PDFNet.Terminate(); } catch { }
+                Console.Write("\nPress Enter to close...");
+                Console.ReadLine();
+            }
+        }
+
+        static bool Ask(string q, bool def)
+        {
+            Console.Write($"{q}? [{(def ? "Y/n" : "y/N")}]: ");
+            string a = (Console.ReadLine() ?? "").Trim().ToLowerInvariant();
+            return a.Length == 0 ? def : a.StartsWith("y");
+        }
+
+        static string DefaultReportDir() =>
+            Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "reports", DateTime.Now.ToString("yyyyMMdd-HHmmss"));
+
         static void EnableOcr(Dictionary<string, string> opt)
         {
-            string res = opt.TryGetValue("resources", out var r) ? r : FindUp("Lib\\Windows");
-            if (res != null) PDFNet.AddResourceSearchPath(res);
-            if (!pdftron.PDF.OCRModule.IsModuleAvailable())
+            if (!TryEnableOcr(opt, quiet: false))
                 throw new Exception("OCR module not found. Pass --resources <dir containing OCRModule.exe>.");
-            Console.WriteLine($"OCR enabled (resources: {res})");
+        }
+
+        static bool TryEnableOcr(Dictionary<string, string> opt, bool quiet)
+        {
+            // kit layout: <exe>\ocr\OCRModule.exe ; SDK layout: <sdk>\Lib\Windows\OCRModule.exe
+            var candidates = new List<string>();
+            if (opt.TryGetValue("resources", out var r)) candidates.Add(r);
+            candidates.Add(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "ocr"));
+            var up = FindUp("Lib\\Windows"); if (up != null) candidates.Add(up);
+            foreach (var c in candidates.Where(Directory.Exists)) PDFNet.AddResourceSearchPath(c);
+            bool ok = pdftron.PDF.OCRModule.IsModuleAvailable();
+            if (ok && !quiet) Console.WriteLine("OCR enabled");
+            return ok;
         }
 
         static string FindUp(string rel)
@@ -130,7 +222,7 @@ namespace MultiPdfSearchPOC
         {
             var o = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             positional = new List<string>();
-            var flags = new HashSet<string> { "ocr", "locate" };
+            var flags = new HashSet<string> { "ocr", "locate", "anonymize", "no-scaling", "no-samples", "open" };
             for (int i = 0; i < a.Length; i++)
             {
                 if (a[i].StartsWith("--"))
@@ -155,6 +247,11 @@ MultiPdfSearchPOC – keyword search across many PDFs with the Apryse Server SDK
   search ""<query>"" [--index file.idx] [--top N] [--locate] [--annotate <outDir>]
   repl   [--index file.idx] [--top N] [--locate]
   scan   <folder> ""<text>"" [--threads N]          (brute force, no index)
+  report <folder> [--out dir] [--threads N] [--ocr] [--anonymize] [--queries ""a;b;c""]
+                  [--users N] [--seconds N] [--accuracy-pages N] [--no-scaling] [--no-samples] [--open]
+                  full evaluation on your PDFs -> report.html, results.json, files.csv
+
+  (no arguments)  guided evaluation wizard - or drag a folder onto the exe
 
 Query syntax:  invoice total      both words on the same page (AND)
                ""john smith""       exact phrase (whole words, case-insensitive)

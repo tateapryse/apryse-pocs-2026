@@ -23,6 +23,11 @@
     </Reference>
   </ItemGroup>
 
+  <ItemGroup>
+    <Reference Include="System.Web.Extensions" />
+    <Reference Include="System.Management" />
+  </ItemGroup>
+
   <Target Name="CheckApryseSdk" BeforeTargets="ResolveAssemblyReferences">
     <Error Condition="!Exists('$(PDFNetDll)')"
            Text="PDFNet.dll not found at '$(PDFNetDll)'. Pass -p:ApryseSdkDir=&lt;PDFNetDotNet4 folder&gt; or set APRYSE_SDK_DIR." />
