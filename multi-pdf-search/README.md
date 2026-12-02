@@ -427,15 +427,26 @@ You'll see **`Apryse-PDF-Search-Eval.zip`**. If it isn't there, build it first (
 **Step 2. Unzip it to your Desktop**
 
 Right-click the zip, choose **Extract All…**, set the destination to your **Desktop**, and click Extract.
-You now have a folder called `Apryse-PDF-Search-Eval` on your Desktop. **Every step from here happens in that folder.**
+You now have a folder called `Apryse-PDF-Search-Eval` on your Desktop. This is where you'll double-click
+`Run-Evaluation.bat` and `Demo.bat`.
 
-**Step 3. Make a folder of demo PDFs**
+**Step 3. Make a folder of demo PDFs, separate from the kit**
 
-Create a folder on your Desktop called `Demo PDFs` and copy 20–200 PDFs into it. If you don't have any handy, copy everything from:
+Create a **new folder directly on your Desktop** (not inside `Apryse-PDF-Search-Eval`) called `Demo PDFs`, and copy
+20–200 PDFs into it. If you don't have any handy, copy everything from:
 ```
 C:\apryse_server\PDFNetDotNet4\Samples\TestFiles
 ```
-Only the PDFs get searched; the other files in there are ignored.
+Only the PDFs get searched; the other files in there are ignored. Your Desktop should now look like this:
+
+```
+Desktop\
+├── Apryse-PDF-Search-Eval\     ← the unzipped kit (Run-Evaluation.bat, Demo.bat live here)
+└── Demo PDFs\                  ← your PDFs go here
+```
+
+Keep them separate. If you point the tool at the kit folder itself, it also searches the highlighted PDFs it saved
+from earlier runs.
 
 **Step 4. Run the evaluation once**
 
