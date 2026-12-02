@@ -7,6 +7,7 @@ No third-party search engine or PDF library is required.
 - **Status:** functional POC, verified on the SDK's sample set (36 PDFs / 210 pages) and a 1,140-file volume set
 - **Evaluation kit:** a zip you hand to a prospect. They run it on their own PDFs and get a local HTML report.
   See [section 8](#8-evaluation-kit-for-prospects).
+- **Running a demo?** Follow the step-by-step [demo guide in section 9](#9-demo-guide-step-by-step).
 
 ---
 
@@ -405,3 +406,76 @@ The zip contains the app, `PDFNet.dll`, the OCR module with the chosen languages
 - Ask them to add their own real searches with `--queries "term;\"exact phrase\""`.
 - Run it once on the **target server hardware**. Laptop CPUs flatten out early in the scaling test.
 
+
+---
+
+## 9. Demo guide (step by step)
+
+There's a `Demo.bat` in the kit, so you never have to type a file path during a demo.
+Every step below was tested from a freshly unzipped copy of the kit.
+
+### The day before: set up (about 10 minutes)
+
+**Step 1. Find the kit**
+
+Open File Explorer and go to:
+```
+C:\apryse_server\apryse-pocs-2026\multi-pdf-search\dist\
+```
+You'll see **`Apryse-PDF-Search-Eval.zip`**. If it isn't there, build it first (see [Building the kit](#building-the-kit)).
+
+**Step 2. Unzip it to your Desktop**
+
+Right-click the zip, choose **Extract All…**, set the destination to your **Desktop**, and click Extract.
+You now have a folder called `Apryse-PDF-Search-Eval` on your Desktop. **Every step from here happens in that folder.**
+
+**Step 3. Make a folder of demo PDFs**
+
+Create a folder on your Desktop called `Demo PDFs` and copy 20–200 PDFs into it. If you don't have any handy, copy everything from:
+```
+C:\apryse_server\PDFNetDotNet4\Samples\TestFiles
+```
+Only the PDFs get searched; the other files in there are ignored.
+
+**Step 4. Run the evaluation once**
+
+In the `Apryse-PDF-Search-Eval` folder, double-click **`Run-Evaluation.bat`**. A black window opens.
+
+1. **"Folder containing your PDFs"**: drag the `Demo PDFs` folder into the black window and press Enter.
+2. **"Apryse license key"**: if it asks, paste your key and press Enter. To stop it asking, save the key in a file
+   called `license-key.txt` in the same folder.
+3. **"Run OCR on scanned pages?"**: press Enter, which means No.
+4. **"Anonymize…?"**: press Enter, which means No.
+5. Wait 1–3 minutes. The report opens in your browser. Press Enter to close the black window.
+
+**Step 5. Practise the live search once**
+
+Double-click **`Demo.bat`** and type `invoice`, then press Enter. You'll see the matching files, their pages and the
+surrounding text. Press Enter on an empty line to quit.
+
+Before the demo, write down 3 searches that you've seen return results.
+
+### The demo itself (about 5 minutes)
+
+| # | Do this | Say this |
+|---|---|---|
+| 1 | Double-click **`Demo.bat`** and type your first word | "This searches the text inside every PDF, not the file names. Results in milliseconds, with the page and the sentence." |
+| 2 | Type an exact phrase **with the quotes**, e.g. `"john smith"` | "Exact phrases work too, and we get the precise position on the page for highlighting." |
+| 3 | Type a wildcard, e.g. `pay*` | "Prefix search finds payment, payable, pay…" |
+| 4 | Open `reports\<newest folder>\live-highlights\` and double-click a PDF | "Here's the actual document with every match highlighted." |
+| 5 | Switch to the browser report and scroll the summary tiles | "Speed, accuracy, and how long 1 million pages would take, measured on these files." |
+| 6 | Scroll to **6. Accuracy** | "We checked the fast index against reading every single page. It found exactly the same results: 100%." |
+| 7 | Close | "Run this same kit on your own files. Nothing leaves your machine." |
+
+The sample searches that work on the TestFiles are: `invoice`, `"john smith"`, `pay*`, `invoice total`, `newsletter`.
+
+### If something goes wrong
+
+- **Windows says "Windows protected your PC":** click **More info**, then **Run anyway**.
+- **Demo.bat says "No search index yet":** you skipped Step 4. Run `Run-Evaluation.bat` first.
+- **A search finds nothing:** use one of the words you checked earlier.
+- **The browser report isn't open:** go into the `reports\<newest folder>\` folder and double-click `report.html`.
+- **Everything fails:** you still have the report from your rehearsal. Open it and walk through it.
+
+> **Don't turn on OCR during the live demo.** It's slow (several seconds per scanned page). If you want to show
+> scanned PDFs, run it with OCR the day before.
