@@ -52,6 +52,7 @@ if (-not $NoOcr) {
 if ($LicenseKey) { Set-Content -Path "$stage\license-key.txt" -Value $LicenseKey.Trim() -Encoding ascii -NoNewline }
 
 Copy-Item (Join-Path $here 'START-HERE.txt') $stage
+Copy-Item (Join-Path $here 'Demo.bat') $stage
 Set-Content -Path "$stage\Run-Evaluation.bat" -Encoding ascii -Value "@echo off`r`n""%~dp0ApryseSearchEval.exe"" %*`r`n"
 
 $zip = Join-Path $OutDir "$name.zip"

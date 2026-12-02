@@ -29,6 +29,9 @@ HOW TO RUN
      - Anonymize report?   Say Y if you want to send the report to Apryse without
                            revealing file names or words from your documents.
 5. Wait. The report opens in your browser automatically when finished.
+6. Optional - try searches yourself: double-click  Demo.bat
+   Type a word, "an exact phrase" or a prefix* and press Enter. Matching PDFs with
+   every hit highlighted are saved in  reports\<date-time>\live-highlights\
 
 How long it takes: about 1-3 minutes plus roughly 1 minute per 10,000 digital pages
 on a typical PC. OCR adds a few seconds per scanned page.

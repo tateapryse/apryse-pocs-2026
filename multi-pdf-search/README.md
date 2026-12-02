@@ -358,6 +358,7 @@ and get an HTML report.
 1. Unzip `Apryse-PDF-Search-Eval.zip` and double-click `Run-Evaluation.bat`, or drag a PDF folder onto `ApryseSearchEval.exe`.
 2. Enter the folder and answer two questions: OCR scanned pages (Y/N), and anonymize the report (Y/N).
 3. The report opens in their browser when finished, typically in 1–5 minutes for a few thousand files.
+4. Optional: double-click `Demo.bat` for live searches on the indexed files, with highlighted PDFs saved to `live-highlights\`.
 
 Instructions for the prospect are in [`kit/START-HERE.txt`](kit/START-HERE.txt), which ships inside the zip.
 
@@ -389,7 +390,7 @@ can send `report.html` and `results.json` back to you safely.
 ```
 
 The zip contains the app, `PDFNet.dll`, the OCR module with the chosen languages, `START-HERE.txt`,
-`Run-Evaluation.bat`, and optionally `license-key.txt`.
+`Run-Evaluation.bat`, `Demo.bat`, and optionally `license-key.txt`.
 
 > ⚠️ **License key:** pass a prospect **trial/evaluation** key with `-LicenseKey`, never an internal or OEM key.
 > Without `-LicenseKey` the tool asks for a key on first run (free trial keys: https://dev.apryse.com).
