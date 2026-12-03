@@ -27,6 +27,17 @@ namespace MultiPdfSearchPOC
             if (args.Length == 1 && Directory.Exists(args[0].Trim('"'))) return Wizard(args[0].Trim('"'));
             if (args[0] == "help" || args[0] == "-h" || args[0] == "--help") { Usage(); return 0; }
 
+            if (args[0] == "render")
+            {
+                // report from a saved results.json: same numbers, latest report layout (no PDFs or license needed)
+                var ro = ParseOptions(args.Skip(1).ToArray(), out var rp);
+                Require(rp, 1, "render <results.json> [--out report.html]");
+                string src = Path.GetFullPath(rp[0]);
+                string dst = ro.TryGetValue("out", out var o) ? Path.GetFullPath(o) : Path.Combine(Path.GetDirectoryName(src), "report.html");
+                Console.WriteLine("Report: " + ReportWriter.Render(ReportWriter.LoadResults(src), dst));
+                return 0;
+            }
+
             var opt = ParseOptions(args.Skip(1).ToArray(), out var positional);
             string indexPath = Path.GetFullPath(opt.TryGetValue("index", out var ip) ? ip : "pdf-search.idx");
             int threads = opt.TryGetValue("threads", out var t) ? int.Parse(t) : Environment.ProcessorCount;
@@ -250,6 +261,8 @@ MultiPdfSearchPOC – keyword search across many PDFs with the Apryse Server SDK
   report <folder> [--out dir] [--threads N] [--ocr] [--anonymize] [--queries ""a;b;c""]
                   [--users N] [--seconds N] [--accuracy-pages N] [--no-scaling] [--no-samples] [--open]
                   full evaluation on your PDFs -> report.html, results.json, files.csv
+
+  render <results.json> [--out report.html]   re-create a report from saved results (no re-run)
 
   (no arguments)  guided evaluation wizard - or drag a folder onto the exe
 

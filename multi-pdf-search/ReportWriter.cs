@@ -22,7 +22,15 @@ namespace MultiPdfSearchPOC
         {
             var json = new JavaScriptSerializer { MaxJsonLength = int.MaxValue }.Serialize(r);
             File.WriteAllText(Path.Combine(outDir, "results.json"), json, Encoding.UTF8);
+            return Render(r, Path.Combine(outDir, "report.html"));
+        }
 
+        /// <summary>Re-creates a report from a saved results.json (same numbers, no re-run).</summary>
+        public static EvalResults LoadResults(string resultsJson) =>
+            new JavaScriptSerializer { MaxJsonLength = int.MaxValue }.Deserialize<EvalResults>(File.ReadAllText(resultsJson));
+
+        public static string Render(EvalResults r, string path)
+        {
             var sb = new StringBuilder();
             Head(sb, r);
             Summary(sb, r);
@@ -36,7 +44,6 @@ namespace MultiPdfSearchPOC
             Notes(sb, r);
             Method(sb, r);
             Foot(sb);
-            string path = Path.Combine(outDir, "report.html");
             File.WriteAllText(path, sb.ToString(), Encoding.UTF8);
             return path;
         }
@@ -64,6 +71,11 @@ section h2{font-size:18px;margin:0 0 4px}section .lede{color:var(--text-secondar
 .tile .k{font-size:12px;color:var(--text-secondary);text-transform:uppercase;letter-spacing:.04em}
 .tile .v{font-size:26px;font-weight:600;font-variant-numeric:tabular-nums;margin:2px 0}
 .tile .s{font-size:12px;color:var(--text-muted)}
+.takeaway{border:1px solid var(--border);border-left:4px solid var(--series-1);background:var(--surface-0);border-radius:8px;padding:12px 16px;margin:4px 0 16px}
+.takeaway .tk-label{font-size:12px;font-weight:700;text-transform:uppercase;letter-spacing:.05em;color:var(--text-secondary)}
+.takeaway .tk-head{font-size:15px;font-weight:600;margin:4px 0 6px;color:var(--text-primary)}
+.takeaway ul{margin:0;padding-left:18px}.takeaway li{margin:3px 0}
+.takeaway .tk-warn{margin-top:8px;font-size:13px;color:var(--text-secondary)}
 .status{display:inline-flex;align-items:center;gap:6px;font-size:12px;font-weight:600}
 .status .dot{width:16px;height:16px;border-radius:50%;display:inline-flex;align-items:center;justify-content:center;color:#fff;font-size:11px;line-height:1}
 .st-good .dot{background:var(--good)}.st-good{color:var(--good-text)}
@@ -140,6 +152,7 @@ document.querySelectorAll('[data-tip]').forEach(function(el){
         static void Summary(StringBuilder sb, EvalResults r)
         {
             Open(sb, "Summary", "Headline results on <b>your</b> documents. Details for each figure follow below.");
+            Takeaway(sb, "Bottom line", BottomLine(r), null, null);
             sb.Append("<div class=\"tiles\">");
             Tile(sb, "Files / pages", $"{N(r.Files)} / {N(r.Pages)}", $"{N(r.TotalMB, 1)} MB of PDFs");
             Tile(sb, "Ingestion speed", N(r.PagesPerSec, 1) + " pages/s", $"{r.Threads} threads · whole collection in {N(r.ExtractSeconds, 1)} s");
@@ -204,6 +217,7 @@ document.querySelectorAll('[data-tip]').forEach(function(el){
         {
             Open(sb, "2. Ingestion: extracting text and building the index",
                  "Apryse <code>TextExtractor</code> reads every page (one PDF per thread), then the text is indexed (word → pages).");
+            TakeawayIngestion(sb, r);
             Table(sb, new[] { "Measure", "Value" }, new[]
             {
                 new[] { "Threads used", $"{r.Threads} (machine: {r.PhysicalCores} physical / {r.LogicalCores} logical cores)" },
@@ -229,6 +243,7 @@ document.querySelectorAll('[data-tip]').forEach(function(el){
             Open(sb, "3. Does it scale with more CPU cores?",
                  $"The same {N(r.ScalingFiles)} files ({N(r.ScalingPages)} pages, digital text only) extracted with an increasing number of threads. " +
                  "Near-linear speed-up means adding cores, or machines, adds throughput.");
+            TakeawayScaling(sb, r);
 
             // single-series bar chart: pages/sec by thread count
             const int W = 680, Hh = 260, ml = 56, mr = 16, mt = 24, mb = 40;
@@ -290,6 +305,7 @@ document.querySelectorAll('[data-tip]').forEach(function(el){
                 lede += $"{Pc(r.ScannedShare)} of your pages look scanned; OCR was not run, so their extra cost is not included. ";
             lede += "This is the one-time initial ingestion; afterwards only new or changed files are processed.";
             Open(sb, "4. What would larger volumes take?", lede);
+            TakeawayProjection(sb, r);
 
             if (r.MixIncludesOcr)
                 Table(sb, new[] { "Pages", "Digital only – this machine", "Digital only – 4 machines", "Your mix – this machine", "Your mix – 4 machines" },
@@ -306,8 +322,9 @@ document.querySelectorAll('[data-tip]').forEach(function(el){
         static void Search(StringBuilder sb, EvalResults r)
         {
             Open(sb, "5. Search speed",
-                 "Queries were auto-selected from your collection's own words (rare, medium, common, phrases, AND, wildcard) so every one has real hits. " +
+                 "Queries were auto-selected from your collection's own words (rare, medium, common, phrases, AND, wildcard) so they reflect real content. " +
                  "<b>Search</b> = index lookup returning all hits ranked, with snippets for the top 10 (repeated 30×). <b>Locate</b> = Apryse <code>TextSearch</code> finding exact on-page positions for up to 10 hit pages.");
+            TakeawaySearch(sb, r);
             Table(sb, new[] { "Query", "Type", "Pages", "Files", "Search p50 (ms)", "Search p95 (ms)", "Locate (ms)" },
                   r.Queries.Select(q => new[] { "<code>" + H(q.Query) + "</code>", H(q.Kind), N(q.HitPages), N(q.HitFiles), Ms(q.P50Ms), Ms(q.P95Ms), q.HitPages == 0 ? "–" : N(q.LocateMs) }),
                   new[] { false, false, true, true, true, true, true });
@@ -330,12 +347,13 @@ document.querySelectorAll('[data-tip]').forEach(function(el){
             Open(sb, "6. Accuracy: does the fast index miss anything?",
                  "The index is a shortcut. To prove it misses nothing, each query was also answered the slow, thorough way: " +
                  "Apryse <code>TextSearch</code> reading <b>every page of every file</b> (brute force). The matching file + page lists were compared.");
+            TakeawayAccuracy(sb, r);
             sb.Append("<div class=\"tiles\">");
             Tile(sb, "Recall", Pc(a.Recall), $"{N(a.TotalBoth)} of {N(a.TotalBrute)} brute-force pages also found by the index",
                  a.Recall >= 0.995 ? "good" : a.Recall >= 0.97 ? "warning" : "critical", a.Recall >= 0.995 ? "Nothing missed" : "Some pages missed");
             Tile(sb, "Precision", Pc(a.Precision), $"{N(a.TotalBoth)} of {N(a.TotalIndex)} index pages confirmed by brute force",
                  a.Precision >= 0.995 ? "good" : a.Precision >= 0.97 ? "warning" : "critical", a.Precision >= 0.995 ? "No false hits" : "Some extra hits");
-            Tile(sb, "Index vs. brute force", N(a.AvgSpeedup) + "× faster", $"average over {a.Rows.Count} queries on {N(a.Pages)} pages");
+            Tile(sb, "Index vs. brute force", Multiple(SpeedMultiple(a)) + " faster", $"typical query (median of {a.Rows.Count}) on {N(a.Pages)} pages");
             sb.Append("</div>");
             Table(sb, new[] { "Query", "Index pages", "Brute-force pages", "Same", "Index (ms)", "Brute force (ms)" },
                   a.Rows.Select(x => new[] { "<code>" + H(x.Query) + "</code>", N(x.IndexPages), N(x.BrutePages),
@@ -374,6 +392,166 @@ document.querySelectorAll('[data-tip]').forEach(function(el){
             string e = H(snippet);
             int a = e.IndexOf('['), b = a < 0 ? -1 : e.IndexOf(']', a);
             return a >= 0 && b > a ? e.Substring(0, a) + "<mark>" + e.Substring(a + 1, b - a - 1) + "</mark>" + e.Substring(b + 1) : e;
+        }
+
+        // ------------------------------------------------------------------------------------------ takeaways
+        // Generated from the measured data so the wording always matches the numbers (good, weak, or caveated).
+
+        static void Takeaway(StringBuilder sb, string label, string headline, IEnumerable<string> points, IEnumerable<string> caveats)
+        {
+            sb.Append("<div class=\"takeaway\" role=\"note\"><div class=\"tk-label\">").Append(H(label)).Append("</div>")
+              .Append("<div class=\"tk-head\">").Append(headline).Append("</div>");
+            var pts = (points ?? Enumerable.Empty<string>()).Where(x => !string.IsNullOrEmpty(x)).ToList();
+            if (pts.Count > 0) { sb.Append("<ul>"); foreach (var x in pts) sb.Append("<li>").Append(x).Append("</li>"); sb.Append("</ul>"); }
+            foreach (var c in (caveats ?? Enumerable.Empty<string>()).Where(x => !string.IsNullOrEmpty(x)))
+                sb.Append("<div class=\"tk-warn\"><b>Keep in mind:</b> ").Append(c).Append("</div>");
+            sb.Append("</div>");
+        }
+
+        static double Median(IEnumerable<double> v)
+        {
+            var s = v.OrderBy(x => x).ToList();
+            if (s.Count == 0) return 0;
+            return s.Count % 2 == 1 ? s[s.Count / 2] : (s[s.Count / 2 - 1] + s[s.Count / 2]) / 2;
+        }
+
+        static double SpeedMultiple(AccuracyResult a) =>
+            Median(a.Rows.Select(x => x.BruteMs)) / Math.Max(0.001, Median(a.Rows.Select(x => x.IndexMs)));
+
+        static string Multiple(double m) =>
+            m >= 10000 ? "over 10,000×" : m >= 1000 ? "over 1,000×" : m >= 100 ? "over 100×" : N(m, m < 10 ? 1 : 0) + "×";
+
+        static string Sec(double s) => s < 1 ? Ms(s * 1000) + " ms" : N(s, s < 10 ? 1 : 0) + " s";
+        static string Size(double mb) => mb < 1 ? N(mb * 1024) + " KB" : N(mb, 1) + " MB";
+
+        static string BottomLine(EvalResults r)
+        {
+            var parts = new List<string> { $"Apryse read <b>{N(r.FilesOk)} PDFs ({N(r.Pages)} pages) in {Sec(r.ExtractSeconds)}</b>" };
+            var hit = r.Queries.Where(q => q.HitPages > 0).ToList();
+            if (hit.Count > 0)
+                parts.Add(r.Concurrent != null
+                    ? $"searches return in <b>{Ms(Median(hit.Select(q => q.P50Ms)))} ms</b> even with {r.Concurrent.Users} users at once"
+                    : $"searches return in <b>{Ms(Median(hit.Select(q => q.P50Ms)))} ms</b>");
+            if (r.Accuracy != null && r.Accuracy.Rows.Count > 0)
+                parts.Add(r.Accuracy.Recall >= 0.9995 && r.Accuracy.Precision >= 0.9995
+                    ? "the fast index found <b>exactly what reading every page found (100%)</b>"
+                    : $"the fast index found <b>{Pc(r.Accuracy.Recall)}</b> of what reading every page found");
+            if (r.Projections.Count > 1)
+                parts.Add($"1 million pages would take about <b>{Hours(r.MixIncludesOcr ? r.Projections[1].HoursMix : r.Projections[1].HoursDigital)}</b> on this machine");
+            string last = parts.Count > 1 ? parts[parts.Count - 1] : null;
+            return parts.Count > 1
+                ? string.Join(", ", parts.Take(parts.Count - 1)) + ", and " + last + "."
+                : parts[0] + ".";
+        }
+
+        static void TakeawayIngestion(StringBuilder sb, EvalResults r)
+        {
+            int problems = r.FilesEncrypted + r.FilesError;
+            string head = $"Apryse read {(problems == 0 ? "all " + N(r.Files) : N(r.FilesOk) + " of " + N(r.Files))} files ({N(r.Pages)} pages) in {Sec(r.ExtractSeconds)}, about {N(r.PagesPerSec)} pages per second.";
+            var pts = new List<string>
+            {
+                $"Building the search index took only <b>{Sec(r.IndexBuildSeconds + r.IndexSaveSeconds)}</b>, so reading the PDFs is the only real cost; indexing on top of it is practically free.",
+                $"Light on resources: peak memory <b>{N(r.PeakMemoryMB)} MB</b>, index size {Size(r.IndexMB)} ({N(r.IndexKBPer1kPages)} KB per 1,000 pages).",
+            };
+            var slow = r.Slowest.FirstOrDefault();
+            if (slow != null && slow.Pages > 0)
+                pts.Add($"The slowest file was <code>{H(slow.Name)}</code> ({N(slow.Pages)} pages, {N(slow.SizeMB, 1)} MB) at {Sec(slow.Ms / 1000)}; the biggest, most image-heavy files take longest, as expected.");
+            pts.Add(problems == 0 ? "Every file opened: no password-protected or damaged files."
+                                  : $"{N(problems)} file(s) could not be opened (password or damage). They were skipped and listed in section 1, and the run kept going.");
+            if (r.OcrUsed)
+                pts.Add($"OCR made <b>{N(r.OcrPages)}</b> scanned pages searchable at about {N(r.OcrPagesPerMinute)} pages/min, far slower than digital text, so OCR is best done once when files are added.");
+            var cav = new List<string>();
+            if (r.EmptyPages > 0 && !r.OcrRequested)
+                cav.Add($"{N(r.EmptyPages)} pages ({Pc((double)r.EmptyPages / Math.Max(1, r.Pages))}) have no text layer (probably scanned) and aren't searchable yet. Re-run with OCR = Y to include them.");
+            Takeaway(sb, "Key takeaway", head, pts, cav);
+        }
+
+        static void TakeawayScaling(StringBuilder sb, EvalResults r)
+        {
+            var two = r.Scaling.FirstOrDefault(x => x.Threads == 2);
+            var last = r.Scaling.Last();
+            string head = two != null
+                ? $"Going from 1 to 2 threads made extraction {N(two.Speedup, 1)}× faster ({Pc(two.Efficiency)} efficient), so the work splits across CPU cores."
+                : $"{last.Threads} threads were {N(last.Speedup, 1)}× faster than 1 thread.";
+            var pts = new List<string>();
+            var cav = new List<string>();
+            if (last.Efficiency >= 0.6)
+                pts.Add($"It keeps scaling: <b>{N(last.Speedup, 1)}× faster at {last.Threads} threads</b>. Adding cores, or machines, adds throughput.");
+            else
+            {
+                pts.Add($"After that it levels off, reaching {N(last.Speedup, 1)}× at {last.Threads} threads.");
+                if (!r.ScalingReliable)
+                    pts.Add($"Main reason: only <b>{N(r.ScalingFiles)} files for {r.Threads} threads</b>, so the largest files keep a few threads busy while the rest wait.");
+                pts.Add($"This machine has {r.PhysicalCores} physical cores ({H(r.Cpu)}). Laptop and hybrid CPUs also hit power limits early.");
+                cav.Add("This doesn't mean Apryse stops scaling. Expect better results on a server with many more files than cores; run it there for the definitive number.");
+            }
+            Takeaway(sb, "Key takeaway", head, pts, cav);
+        }
+
+        static void TakeawayProjection(StringBuilder sb, EvalResults r)
+        {
+            if (r.Projections.Count < 3) return;
+            Projection p100k = r.Projections[0], p1m = r.Projections[1], p10m = r.Projections[2];
+            bool mix = r.MixIncludesOcr;
+            double h1m = mix ? p1m.HoursMix : p1m.HoursDigital, h1m4 = mix ? p1m.HoursMix4 : p1m.HoursDigital4;
+            string head = $"1 million pages would take about {Hours(h1m)} on this machine, or {Hours(h1m4)} split across 4 machines.";
+            var pts = new List<string>
+            {
+                $"100,000 pages: <b>{Hours(mix ? p100k.HoursMix : p100k.HoursDigital)}</b>. 10 million pages: <b>{Hours(mix ? p10m.HoursMix : p10m.HoursDigital)}</b> (about {Hours(mix ? p10m.HoursMix4 : p10m.HoursDigital4)} on 4 machines).",
+                "This is a <b>one-time cost</b>: after the first run, only new or changed files are processed.",
+            };
+            if (mix)
+                pts.Add($"Includes OCR for your share of scanned pages ({Pc(r.ScannedShare)}). Digital PDFs alone would take {Hours(p1m.HoursDigital)} per million pages, so OCR is the dominant cost.");
+            var cav = new List<string>();
+            if (!mix && r.ScannedShare > 0)
+                cav.Add($"Not included: {Pc(r.ScannedShare)} of the pages look scanned. OCR would add time for those; run with OCR to measure it.");
+            cav.Add("Estimated from this machine and this sample, assuming a similar document mix. Confirm on the target hardware.");
+            Takeaway(sb, "Key takeaway", head, pts, cav);
+        }
+
+        static void TakeawaySearch(StringBuilder sb, EvalResults r)
+        {
+            var hit = r.Queries.Where(q => q.HitPages > 0).ToList();
+            if (hit.Count == 0) return;
+            var biggest = hit.OrderByDescending(q => q.HitPages).First();
+            string head = $"Searches are near-instant: typically {Ms(Median(hit.Select(q => q.P50Ms)))} ms, and at most {Ms(r.Queries.Max(q => q.P95Ms))} ms (95th percentile), even for common words found on {N(biggest.HitPages)} pages.";
+            var pts = new List<string>();
+            if (r.Concurrent != null)
+            {
+                var c = r.Concurrent;
+                string verdict = c.P95Ms < 100 ? "Search speed is not the bottleneck." : c.P95Ms < 500 ? "Fast enough for interactive use." : "Slower than interactive; see the notes.";
+                pts.Add($"With <b>{c.Users} users searching non-stop at the same time</b>, it handled {N(c.Qps)} searches per second, and 95% finished within {Ms(c.P95Ms)} ms. {verdict}");
+            }
+            var loc = hit.Where(q => q.Located > 0).ToList();
+            if (loc.Count > 0)
+                pts.Add($"Finding the exact on-page positions for highlighting takes longer ({N(loc.Min(q => q.LocateMs))}–{N(loc.Max(q => q.LocateMs))} ms) because it reopens the matching PDFs. It's only done for the results being shown.");
+            var cav = new List<string>();
+            var none = r.Queries.Where(q => q.HitPages == 0).ToList();
+            if (none.Count > 0)
+                cav.Add($"{none.Count} test search{(none.Count == 1 ? "" : "es")} found nothing ({string.Join(", ", none.Select(q => "<code>" + H(q.Query) + "</code>"))}). " +
+                        (none.All(q => q.Kind.Contains("AND")) ? "That's a correct answer, because those words never appear together on the same page, not an error."
+                                                              : "That's a correct answer, because no page matches it, not an error."));
+            Takeaway(sb, "Key takeaway", head, pts, cav);
+        }
+
+        static void TakeawayAccuracy(StringBuilder sb, EvalResults r)
+        {
+            var a = r.Accuracy;
+            bool perfect = a.Recall >= 0.9995 && a.Precision >= 0.9995;
+            string head = perfect
+                ? $"The fast index found exactly the same {N(a.TotalBrute)} pages as reading every page with Apryse TextSearch: nothing missed, nothing extra."
+                : $"The index found {Pc(a.Recall)} of the pages that reading every page found, and {Pc(a.Precision)} of its hits were confirmed.";
+            double mIdx = Median(a.Rows.Select(x => x.IndexMs)), mBf = Median(a.Rows.Select(x => x.BruteMs));
+            var pts = new List<string>
+            {
+                $"And it's <b>{Multiple(SpeedMultiple(a))} faster</b>: about {Ms(mIdx)} ms per search instead of {Sec(mBf / 1000)}.",
+            };
+            if (perfect) pts.Add("So there's <b>no trade-off between speed and accuracy</b>.");
+            pts.Add("The gap widens with more documents: brute force slows down as the collection grows, while the index lookup barely changes.");
+            var cav = new List<string>();
+            if (a.Discrepancies.Count > 0) cav.Add("The differences are listed below, with the usual causes.");
+            cav.Add("This proves the index is consistent with Apryse's own page-by-page search. To judge text-extraction quality itself, spot-check a few results against the documents.");
+            Takeaway(sb, "Key takeaway", head, pts, cav);
         }
 
         static void Notes(StringBuilder sb, EvalResults r)

@@ -322,6 +322,7 @@ set E=bin\Release\net48\MultiPdfSearchPOC.exe
 %E% repl   --index docs.idx          (index stays loaded in memory, like a server)
 %E% scan   C:\docs "john smith"      (brute-force baseline, for comparison)
 %E% report C:\docs [--ocr] [--anonymize] [--queries "a;b"] [--out dir]   (full evaluation → report.html)
+%E% render reports\<date-time>esults.json [--out report.html]   (re-create a report from saved results, no re-run)
 %E%                                   (no arguments: guided wizard, as used in the kit)
 ```
 
@@ -367,7 +368,7 @@ Instructions for the prospect are in [`kit/START-HERE.txt`](kit/START-HERE.txt),
 
 | Section | What it answers |
 |---|---|
-| Summary | Headline tiles: files/pages, ingestion speed, accuracy, search p95 under load, unreadable files, scanned pages, time for 1M pages |
+| Summary | A one-sentence **Bottom line**, then headline tiles: files/pages, ingestion speed, accuracy, search p95 under load, unreadable files, scanned pages, time for 1M pages |
 | 1. Collection | Files, pages, text vs. scanned pages, password-protected or damaged files (listed) |
 | 2. Ingestion | Extraction time and throughput, index build/size/load time, peak memory, OCR speed, slowest files |
 | 3. Scaling | Pages/s at 1, 2, 4 … N threads (chart + table): does adding cores add throughput? |
@@ -376,6 +377,9 @@ Instructions for the prospect are in [`kit/START-HERE.txt`](kit/START-HERE.txt),
 | 6. Accuracy | Index vs. brute-force Apryse `TextSearch` on every page: recall, precision, and any differences listed |
 | 7. Samples | Real hits with context, plus a highlighted copy of one matching PDF |
 | 8–9. Notes and method | Caveats generated from the data (small sample, scanned share, OCR cost) and exactly how each figure was measured |
+
+Sections 2–6 each open with a **Key takeaway** box: a plain-English conclusion generated from the measured numbers, with a
+**Keep in mind** note when a result needs context (small sample, scanned pages, a laptop CPU, a search that correctly found nothing).
 
 Outputs, all in `reports\<date-time>\` next to the exe: `report.html`, `results.json` (all measurements),
 `files.csv` (per-file detail), `index.idx`, and `highlighted\`.
